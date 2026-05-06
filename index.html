@@ -1,0 +1,1424 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="UTF-8">
+  <title>Mein Projekt</title>
+</head>
+<body>
+
+<script>
+
+
+import { useState, useEffect, useRef, useCallback } from "react";
+
+const fmtN = n => Math.floor(n).toLocaleString("de-DE");
+const fmtBtn = p => p >= 1000 ? `${p/1000}K` : `${p}`;
+const roundUp10 = n => n > 0 ? Math.max(10, Math.ceil(n/10)*10) : 0;
+
+// ─── THEMES ──────────────────────────────────────────────────────────────────
+const THEMES = {
+  classic:{ name:"Classic", price:0,    bg:"#0a1a0f", felt:"#0d4f3c", feltD:"#062218", border:"#c9a84c", accent:"#f5d16a", muted:"#a09070", btn:"#c9a84c", btnT:"#0a0a0a" },
+  neon:   { name:"Neon",    price:3200, bg:"#0d0520", felt:"#2a0a4a", feltD:"#180530", border:"#cc44ff", accent:"#ff66ff", muted:"#aa88cc", btn:"#cc44ff", btnT:"#fff" },
+  ruby:   { name:"Ruby",    price:2900, bg:"#1a0505", felt:"#5a0a0a", feltD:"#2a0505", border:"#ff4444", accent:"#ff8888", muted:"#cc7777", btn:"#cc2222", btnT:"#fff" },
+  gold:   { name:"Gold",    price:3800, bg:"#120a00", felt:"#3a2000", feltD:"#1a1000", border:"#ffd700", accent:"#ffe566", muted:"#cc9900", btn:"#ffd700", btnT:"#111" },
+  ocean:  { name:"Ocean",   price:3050, bg:"#00101a", felt:"#003a5a", feltD:"#001a2a", border:"#00ccff", accent:"#66ddff", muted:"#557788", btn:"#00aadd", btnT:"#fff" },
+};
+
+// ─── ROULETTE ─────────────────────────────────────────────────────────────────
+const RED_SET = new Set([1,3,5,7,9,12,14,16,18,19,21,23,25,27,30,32,34,36]);
+const WHEEL_ORDER = [0,32,15,19,4,21,2,25,17,34,6,27,13,36,11,30,8,23,10,5,24,16,33,1,20,14,31,9,22,18,29,7,28,12,35,3,26];
+
+// ─── BLACKJACK ────────────────────────────────────────────────────────────────
+const SUITS = ["♠","♥","♦","♣"];
+const RANKS = ["A","2","3","4","5","6","7","8","9","10","J","Q","K"];
+
+function newDeck(numDecks) {
+  const deck = [];
+  for (let i = 0; i < numDecks; i++) {
+    SUITS.forEach(suit => RANKS.forEach(rank => deck.push({ rank, suit })));
+  }
+  for (let i = deck.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [deck[i], deck[j]] = [deck[j], deck[i]];
+  }
+  return deck;
+}
+
+function cardValue(card) {
+  if (["J","Q","K"].includes(card.rank)) return 10;
+  if (card.rank === "A") return 11;
+  return parseInt(card.rank);
+}
+
+function handValue(hand) {
+  let val = hand.reduce((sum, card) => sum + cardValue(card), 0);
+  let aces = hand.filter(card => card.rank === "A").length;
+  while (val > 21 && aces > 0) { val -= 10; aces--; }
+  return val;
+}
+
+// ─── SLOTS ────────────────────────────────────────────────────────────────────
+const SYM_H = 80;
+const NUM_REELS = 5;
+const PAYLINES = [
+  [1,1,1,1,1],[0,0,0,0,0],[2,2,2,2,2],
+  [0,1,2,1,0],[2,1,0,1,2],
+  [0,0,1,2,2],[2,2,1,0,0],
+  [1,0,0,0,1],[1,2,2,2,1],
+];
+const PAYLINES3 = [[0,0,0],[1,1,1],[2,2,2]];
+const BASE_MULTS = [4,7,10,15,20,30,50,70,100,200];
+const W_NO_BOMB  = [22,20,17,14,10,8,5,4,3];
+
+const SLOT_THEMES = {
+  classic:{ name:"Classic", price:0,    rows:3, syms:["🍒","🍋","🍊","🍇","🍉","🔔","⭐","🎰","💎","💣"], cab:"#2a0808", cabB:"#c9a84c", label:"MEGA JACKPOT", wildIdx:9 },
+  egypt:  { name:"Ägypten", price:2750, rows:3, syms:["🪲","🏺","🌙","🐍","🔱","🦅","🐱","⚱️","👑","💣"], cab:"#2a1800", cabB:"#e0b04a", label:"PHARAOS GOLD", wildIdx:9 },
+  money:  { name:"Money",   price:3050, rows:3, syms:["💵","💶","💷","💴","💰","💳","🏦","💎","🤑","💣"], cab:"#0a2a0a", cabB:"#00cc44", label:"MONEY MAKER",  wildIdx:9 },
+};
+
+const SLOT_BETS     = [10,50,100,500];
+const ROULETTE_BETS = [10,50,100,500,1000,2000,5000,10000,20000,50000];
+
+function pickNoBomb() {
+  const total = W_NO_BOMB.reduce((acc, wt) => acc + wt, 0);
+  let roll = Math.random() * total;
+  for (let idx = 0; idx < W_NO_BOMB.length; idx++) {
+    roll -= W_NO_BOMB[idx];
+    if (roll <= 0) return idx;
+  }
+  return 0;
+}
+
+function generateGrid(nReels, rows, wildIdx) {
+  const hasBomb   = Math.random() < 0.05;
+  const bombReel  = Math.floor(Math.random() * Math.min(3, nReels));
+  const bombRow   = Math.floor(Math.random() * rows);
+  const forceMiss = Math.random() < 0.90;
+  const grid = [];
+  for (let reel = 0; reel < nReels; reel++) {
+    const col = [];
+    for (let row = 0; row < rows; row++) {
+      if (hasBomb && reel === bombReel && row === bombRow) { col.push(wildIdx); continue; }
+      if (forceMiss && reel === 0) { col.push(row); continue; }
+      col.push(Math.random() < 0.14 ? -1 : pickNoBomb());
+    }
+    grid.push(col);
+  }
+  return grid;
+}
+
+// ─── HORSES ──────────────────────────────────────────────────────────────────
+const HORSE_NAMES  = ["Silent Baddie","Los Santos Savior","Tax The Poor","Pretty as a Pistol","Drachenlord","Karl Marx"];
+const HORSE_COLORS = ["#ff4466","#44aaff","#44ee44","#ffcc00","#cc44ff","#ff6622"];
+const ODDS_POOL    = [1,2,3,4,5,6,7,8,9,10,12,14,16,18,20,24,27];
+
+function generateOdds(n) {
+  return [...ODDS_POOL].sort(() => Math.random() - 0.5).slice(0, n);
+}
+
+function pickWinner(oddsArr) {
+  const weights = oddsArr.map(odd => 1 / (odd + 1));
+  const total   = weights.reduce((acc, wt) => acc + wt, 0);
+  let roll = Math.random() * total;
+  for (let idx = 0; idx < weights.length; idx++) {
+    roll -= weights[idx];
+    if (roll <= 0) return idx;
+  }
+  return oddsArr.length - 1;
+}
+
+// ════════════════════════════════════════════════════════════════════════════
+// SHARED COMPONENTS
+// ════════════════════════════════════════════════════════════════════════════
+function BigWinOverlay({ amount, label, onClose }) {
+  const [sc, setSc] = useState(0);
+  useEffect(() => {
+    const t1 = setTimeout(() => setSc(1), 30);
+    const t2 = setTimeout(onClose, 4500);
+    return () => { clearTimeout(t1); clearTimeout(t2); };
+  }, []);
+  return (
+    <div onClick={onClose} style={{ position:"fixed", inset:0, background:"rgba(0,0,0,.88)", zIndex:1000, display:"flex", alignItems:"center", justifyContent:"center", cursor:"pointer" }}>
+      <div style={{ textAlign:"center", transform:`scale(${sc})`, transition:"transform .4s cubic-bezier(.2,1.5,.4,1)" }}>
+        <div style={{ fontSize:"clamp(26px,6vw,68px)", color:"#ffd700", fontWeight:900, letterSpacing:4, textShadow:"0 0 60px #ffd700", fontFamily:"Georgia,serif" }}>{label || "JACKPOT!"}</div>
+        <div style={{ fontSize:"clamp(38px,10vw,100px)", color:"#fff", fontWeight:900, textShadow:"0 0 40px #ffd700", fontFamily:"Georgia,serif", marginTop:8 }}>+{fmtN(amount)}</div>
+        <div style={{ fontSize:"clamp(13px,2vw,24px)", color:"#ffd700", marginTop:10, letterSpacing:6, fontFamily:"Georgia,serif" }}>COINS</div>
+        <div style={{ fontSize:11, color:"rgba(255,255,255,.4)", marginTop:16 }}>Klicken zum Schließen</div>
+      </div>
+    </div>
+  );
+}
+
+function BetControl({ T, bet, setBet, coins, amounts }) {
+  return (
+    <div style={{ display:"flex", alignItems:"center", gap:6, background:"rgba(0,0,0,.4)", border:`1.5px solid ${T.border}35`, borderRadius:8, padding:"6px 10px", flexShrink:0, flexWrap:"wrap" }}>
+      <span style={{ fontSize:10, color:T.muted, letterSpacing:1 }}>EINSATZ</span>
+      <span style={{ fontSize:18, fontWeight:"bold", color:T.accent, minWidth:70 }}>{fmtN(bet)}</span>
+      <div style={{ display:"flex", gap:3, flexWrap:"wrap" }}>
+        {amounts.map(amt => (
+          <button key={amt} onClick={() => setBet(Math.min(coins, amt))} disabled={amt > coins}
+            style={{ padding:"3px 7px", border:`1.5px solid ${bet===amt?T.border:T.border+"40"}`, background:bet===amt?T.btn:"transparent", color:bet===amt?T.btnT:T.accent, borderRadius:9, cursor:amt>coins?"not-allowed":"pointer", fontSize:10, fontFamily:"Georgia,serif", opacity:amt>coins?.3:1 }}>
+            {fmtBtn(amt)}
+          </button>
+        ))}
+        <button onClick={() => setBet(Math.min(coins, amounts[amounts.length-1]))}
+          style={{ padding:"3px 7px", border:`1.5px solid ${T.border}40`, background:"transparent", color:T.accent, borderRadius:9, cursor:"pointer", fontSize:10, fontFamily:"Georgia,serif" }}>MAX</button>
+      </div>
+    </div>
+  );
+}
+
+function Confetti() {
+  const canvasRef = useRef(null);
+  useEffect(() => {
+    const cv = canvasRef.current;
+    if (!cv) return;
+    const ctx = cv.getContext("2d");
+    const resize = () => { cv.width = cv.offsetWidth; cv.height = cv.offsetHeight; };
+    resize();
+    window.addEventListener("resize", resize);
+    const CHIPS = [
+      { rim:"#ff4444", face:"#cc1111" }, { rim:"#4488ff", face:"#2255cc" },
+      { rim:"#44cc44", face:"#228822" }, { rim:"#ffcc00", face:"#cc9900" },
+      { rim:"#cc44ff", face:"#8811cc" }, { rim:"#ff8800", face:"#cc5500" },
+    ];
+    const CONFETTI_COLORS = ["#ffd700","#f5d16a","#ffe566","#c9a84c","#fff8dc"];
+    const particles = Array.from({ length: 55 }, (_, idx) => {
+      const isChip = idx < 22;
+      return {
+        x: Math.random() * 900, y: Math.random() * -700,
+        r: isChip ? 13 : 3 + Math.random() * 5,
+        speed: 0.4 + Math.random() * 0.9,
+        drift: (Math.random() - 0.5) * 0.5,
+        rot: Math.random() * 360,
+        rotSpeed: (Math.random() - 0.5) * 1.5,
+        isChip,
+        chip: CHIPS[Math.floor(Math.random() * CHIPS.length)],
+        color: CONFETTI_COLORS[Math.floor(Math.random() * CONFETTI_COLORS.length)],
+        shape: Math.random() > 0.5 ? "rect" : "circle",
+      };
+    });
+
+    const drawChip = (particle) => {
+      const rad = particle.r;
+      ctx.save();
+      ctx.translate(particle.x, particle.y);
+      ctx.rotate(particle.rot * Math.PI / 180);
+      ctx.beginPath(); ctx.arc(2, 2, rad, 0, Math.PI * 2); ctx.fillStyle = "rgba(0,0,0,.3)"; ctx.fill();
+      ctx.beginPath(); ctx.arc(0, 0, rad, 0, Math.PI * 2); ctx.fillStyle = particle.chip.rim; ctx.fill();
+      ctx.beginPath(); ctx.arc(0, 0, rad * 0.78, 0, Math.PI * 2); ctx.fillStyle = particle.chip.face; ctx.fill();
+      for (let seg = 0; seg < 4; seg++) {
+        ctx.save(); ctx.rotate(seg / 4 * Math.PI * 2);
+        ctx.fillStyle = "#fff"; ctx.fillRect(rad * 0.78, -2, rad * 0.22, 4);
+        ctx.restore();
+      }
+      ctx.beginPath(); ctx.arc(0, 0, rad * 0.18, 0, Math.PI * 2); ctx.fillStyle = "#fff"; ctx.globalAlpha = 0.6; ctx.fill();
+      ctx.restore();
+    };
+
+    let raf;
+    const draw = () => {
+      ctx.clearRect(0, 0, cv.width, cv.height);
+      particles.forEach(particle => {
+        particle.y += particle.speed;
+        particle.x += particle.drift;
+        particle.rot += particle.rotSpeed;
+        if (particle.y > cv.height + 20) { particle.y = -20; particle.x = Math.random() * cv.width; }
+        ctx.globalAlpha = 0.82;
+        if (particle.isChip) {
+          drawChip(particle);
+        } else {
+          ctx.save();
+          ctx.translate(particle.x, particle.y);
+          ctx.rotate(particle.rot * Math.PI / 180);
+          ctx.fillStyle = particle.color;
+          if (particle.shape === "rect") ctx.fillRect(-particle.r / 2, -particle.r, particle.r, particle.r * 2);
+          else { ctx.beginPath(); ctx.arc(0, 0, particle.r, 0, Math.PI * 2); ctx.fill(); }
+          ctx.restore();
+        }
+        ctx.globalAlpha = 1;
+      });
+      raf = requestAnimationFrame(draw);
+    };
+    draw();
+    return () => { cancelAnimationFrame(raf); window.removeEventListener("resize", resize); };
+  }, []);
+  return <canvas ref={canvasRef} style={{ position:"absolute", inset:0, width:"100%", height:"100%", pointerEvents:"none", zIndex:0 }} />;
+}
+
+// ════════════════════════════════════════════════════════════════════════════
+// APP ROOT
+// ════════════════════════════════════════════════════════════════════════════
+export default function App() {
+  const [playerName, setPlayerName] = useState("");
+  const [nameInput,  setNameInput]  = useState("");
+  const [coins,      setCoins]      = useState(2000);
+  const [theme,      setTheme]      = useState("classic");
+  const [slTheme,    setSlTheme]    = useState("classic");
+  const [view,       setView]       = useState("lobby");
+  const [owned,      setOwned]      = useState(["classic"]);
+  const [ownedSl,    setOwnedSl]    = useState(["classic"]);
+  const [stats,      setStats]      = useState({ wins:0, losses:0, best:0, total:0 });
+  const [toast,      setToast]      = useState(null);
+  const [bigWin,     setBigWin]     = useState(null);
+  const [bankruptAlert, setBankruptAlert] = useState(false);
+  const [linkeAlert,    setLinkeAlert]    = useState(false);
+  const linkeTriggered = useRef(false);
+  const T = THEMES[theme];
+
+  // Persist
+  useEffect(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem("cr15") || "{}");
+      if (saved.coins   != null) setCoins(saved.coins);
+      if (saved.theme)           setTheme(saved.theme);
+      if (saved.slTheme)         setSlTheme(saved.slTheme);
+      if (saved.owned)           setOwned(saved.owned);
+      if (saved.ownedSl)         setOwnedSl(saved.ownedSl);
+      if (saved.stats)           setStats(saved.stats);
+      if (saved.playerName)      setPlayerName(saved.playerName);
+      if (saved.linkeTriggered)  linkeTriggered.current = true;
+    } catch (_) {}
+  }, []);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem("cr15", JSON.stringify({ coins, theme, slTheme, owned, ownedSl, stats, playerName, linkeTriggered: linkeTriggered.current }));
+    } catch (_) {}
+  }, [coins, theme, slTheme, owned, ownedSl, stats, playerName]);
+
+  useEffect(() => {
+    if (playerName && coins === 0) setBankruptAlert(true);
+  }, [coins, playerName]);
+
+  useEffect(() => {
+    if (playerName && !linkeTriggered.current && coins >= 1000000) {
+      linkeTriggered.current = true;
+      setLinkeAlert(true);
+    }
+  }, [coins, playerName]);
+
+  const showToast = (msg, type = "win") => {
+    setToast({ msg, type, id: Date.now() });
+    setTimeout(() => setToast(null), 700);
+  };
+  const showBigWin = (amount, label) => setBigWin({ amount, label });
+  const addStats = (won, amt) => setStats(prev => ({
+    wins:   prev.wins   + (won ? 1 : 0),
+    losses: prev.losses + (won ? 0 : 1),
+    best:   won ? Math.max(prev.best, amt) : prev.best,
+    total:  prev.total  + Math.abs(amt),
+  }));
+
+  // ── Name screen ────────────────────────────────────────────────────────────
+  if (!playerName) return (
+    <div style={{ display:"flex", flexDirection:"column", width:"100vw", height:"100vh", background:"#0a1a0f", alignItems:"center", justifyContent:"center", gap:24, fontFamily:"Georgia,serif" }}>
+      <div style={{ fontSize:42, fontWeight:"bold", color:"#f5d16a", letterSpacing:8, textShadow:"0 0 40px #f5d16a80" }}>♦ CASINO ROYALE ♦</div>
+      <div style={{ fontSize:18, color:"#a09070", letterSpacing:2 }}>Wie lautet dein Name?</div>
+      <input value={nameInput} onChange={ev => setNameInput(ev.target.value)}
+        onKeyDown={ev => ev.key === "Enter" && nameInput.trim() && setPlayerName(nameInput.trim())}
+        placeholder="Dein Name..." maxLength={20} autoFocus
+        style={{ padding:"12px 20px", fontSize:18, fontFamily:"Georgia,serif", background:"rgba(0,0,0,.5)", border:"2px solid #c9a84c", borderRadius:10, color:"#f5d16a", outline:"none", textAlign:"center", width:280 }} />
+      <button onClick={() => nameInput.trim() && setPlayerName(nameInput.trim())}
+        style={{ padding:"12px 32px", background:"#c9a84c", color:"#0a0a0a", border:"none", borderRadius:10, cursor:"pointer", fontSize:16, fontWeight:"bold", letterSpacing:3, fontFamily:"Georgia,serif" }}>
+        SPIELEN
+      </button>
+    </div>
+  );
+
+  return (
+    <div style={{ display:"flex", flexDirection:"column", width:"100vw", height:"100vh", background:T.bg, color:T.accent, fontFamily:"Georgia,serif", overflow:"hidden", transition:"background .5s" }}>
+
+      {/* ── Overlays ── */}
+      {bigWin && <BigWinOverlay amount={bigWin.amount} label={bigWin.label} onClose={() => setBigWin(null)} />}
+
+      {bankruptAlert && (
+        <div style={{ position:"fixed", inset:0, background:"rgba(0,0,0,.93)", zIndex:1100, display:"flex", alignItems:"center", justifyContent:"center", padding:24 }}>
+          <div style={{ background:"linear-gradient(135deg,#1a0a00,#2a1000)", border:"3px solid #ff6600", borderRadius:16, padding:"36px 40px", maxWidth:460, textAlign:"center", boxShadow:"0 0 80px #ff660040" }}>
+            <div style={{ fontSize:54, marginBottom:12 }}>💸</div>
+            <div style={{ fontSize:22, fontWeight:"bold", color:"#ff8800", letterSpacing:2, marginBottom:12, fontFamily:"Georgia,serif" }}>BANKROTT!</div>
+            <div style={{ fontSize:14, color:"#ffcc88", lineHeight:1.8, marginBottom:24, fontFamily:"Georgia,serif" }}>Du hast alles verloren.<br />Der Staat rettet dich mit einem Notfallkredit von 2.000 Coins.</div>
+            <button onClick={() => { setBankruptAlert(false); setCoins(2000); }}
+              style={{ padding:"12px 32px", background:"#ff6600", color:"#fff", border:"none", borderRadius:10, cursor:"pointer", fontSize:15, fontWeight:"bold", letterSpacing:3, fontFamily:"Georgia,serif" }}>
+              🚨 NOCHMAL VERSUCHEN
+            </button>
+          </div>
+        </div>
+      )}
+
+      {linkeAlert && (
+        <div style={{ position:"fixed", inset:0, background:"rgba(0,0,0,.93)", zIndex:1100, display:"flex", alignItems:"center", justifyContent:"center", padding:24 }}>
+          <div style={{ background:"linear-gradient(135deg,#1a0a2a,#2a0a0a)", border:"3px solid #cc2222", borderRadius:16, padding:"36px 40px", maxWidth:520, textAlign:"center", boxShadow:"0 0 80px #cc222240" }}>
+            <div style={{ fontSize:48, marginBottom:16 }}>☭</div>
+            <div style={{ fontSize:20, fontWeight:"bold", color:"#ff4444", letterSpacing:2, marginBottom:16, fontFamily:"Georgia,serif" }}>DIE LINKE IST AN DIE MACHT GEKOMMEN.</div>
+            <div style={{ fontSize:15, color:"#ffaaaa", lineHeight:1.8, marginBottom:24, fontFamily:"Georgia,serif" }}>Niemand sollte reich sein.<br />Der Staat nimmt dir die Hälfte deines Vermögens&nbsp;(:</div>
+            <button onClick={() => { setLinkeAlert(false); setCoins(500000); }}
+              style={{ padding:"12px 32px", background:"#cc2222", color:"#fff", border:"none", borderRadius:10, cursor:"pointer", fontSize:15, fontWeight:"bold", letterSpacing:3, fontFamily:"Georgia,serif" }}>
+              FÜR DAS VOLK ✊
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* ── Navbar ── */}
+      <div style={{ height:44, background:"rgba(0,0,0,.6)", borderBottom:`2px solid ${T.border}`, display:"flex", alignItems:"center", padding:"0 10px", gap:7, flexShrink:0 }}>
+        <div style={{ fontSize:14, fontWeight:"bold", letterSpacing:3, color:T.accent, flex:1 }}>♦ CASINO ROYALE ♦</div>
+        <div style={{ display:"flex", alignItems:"center", gap:8, background:"rgba(0,0,0,.5)", border:`1.5px solid ${T.border}`, padding:"3px 12px", borderRadius:16 }}>
+          <span style={{ fontSize:11, color:T.muted }}>👤 {playerName}</span>
+          <span style={{ color:T.border, fontSize:12 }}>₵</span>
+          <span style={{ fontSize:15, fontWeight:"bold", color:T.accent, minWidth:80, textAlign:"right" }}>{fmtN(coins)}</span>
+        </div>
+        <div style={{ display:"flex", gap:4, flexWrap:"wrap" }}>
+          {[["LOBBY","lobby"],["ROULETTE","roulette"],["BLACKJACK","blackjack"],["SLOTS","slots"],["HORSES","horses"],["SHOP","shop"]].map(([label, viewName]) => (
+            <button key={viewName} onClick={() => setView(viewName)}
+              style={{ padding:"4px 9px", border:`1.5px solid ${view===viewName?T.border:T.border+"50"}`, background:view===viewName?T.btn:"transparent", color:view===viewName?T.btnT:T.accent, borderRadius:12, cursor:"pointer", fontSize:10, letterSpacing:1, fontFamily:"Georgia,serif" }}>
+              {label}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {/* ── Toast ── */}
+      {toast && (
+        <div key={toast.id} style={{ position:"fixed", top:52, left:"50%", transform:"translateX(-50%)", padding:"7px 20px", borderRadius:18, fontWeight:"bold", fontSize:13, zIndex:998, pointerEvents:"none",
+          background: toast.type==="win"?"#1a5a1a":toast.type==="lose"?"#5a1a1a":"#5a4a1a",
+          border: `2px solid ${toast.type==="win"?"#4caf50":toast.type==="lose"?"#f44":"#ffc107"}`,
+          color: toast.type==="win"?"#aaffaa":toast.type==="lose"?"#ffaaaa":"#ffe082" }}>
+          {toast.msg}
+        </div>
+      )}
+
+      {/* ── Views ── */}
+      <div style={{ flex:1, overflow:"hidden", display:"flex" }}>
+        {view==="lobby"     && <LobbyView     T={T} setView={setView} stats={stats} coins={coins} ownedSl={ownedSl} slTheme={slTheme} setSlTheme={setSlTheme} playerName={playerName} />}
+        {view==="roulette"  && <RouletteView  T={T} coins={coins} setCoins={setCoins} addStats={addStats} showToast={showToast} showBigWin={showBigWin} />}
+        {view==="blackjack" && <BlackjackView T={T} coins={coins} setCoins={setCoins} addStats={addStats} showToast={showToast} />}
+        {view==="slots"     && <SlotsView     key={slTheme} T={T} slTheme={slTheme} coins={coins} setCoins={setCoins} addStats={addStats} showToast={showToast} showBigWin={showBigWin} />}
+        {view==="horses"    && <HorsesView    T={T} coins={coins} setCoins={setCoins} addStats={addStats} showToast={showToast} showBigWin={showBigWin} />}
+        {view==="shop"      && <ShopView      T={T} coins={coins} setCoins={setCoins} theme={theme} setTheme={setTheme} owned={owned} setOwned={setOwned} ownedSl={ownedSl} setOwnedSl={setOwnedSl} slTheme={slTheme} setSlTheme={setSlTheme} showToast={showToast} />}
+      </div>
+    </div>
+  );
+}
+
+// ════════════════════════════════════════════════════════════════════════════
+// LOBBY
+// ════════════════════════════════════════════════════════════════════════════
+function LobbyView({ T, setView, stats, coins, ownedSl, slTheme, setSlTheme, playerName }) {
+  return (
+    <div style={{ flex:1, display:"flex", flexDirection:"column", alignItems:"center", justifyContent:"center", gap:16, padding:20, position:"relative", background:"linear-gradient(160deg,#1a3a22 0%,#0f2a18 40%,#0a1a0f 100%)" }}>
+      <Confetti />
+      <div style={{ position:"relative", zIndex:1, display:"flex", flexDirection:"column", alignItems:"center", gap:16, width:"100%" }}>
+        <div style={{ fontSize:28, fontWeight:"bold", letterSpacing:5, color:"#f5d16a", textShadow:"0 0 40px #f5d16a80,0 2px 8px rgba(0,0,0,.6)" }}>WILLKOMMEN, {playerName.toUpperCase()}!</div>
+        <div style={{ display:"grid", gridTemplateColumns:"repeat(4,1fr)", gap:14, width:"100%", maxWidth:800 }}>
+          {[
+            ["roulette", "🎡","Roulette","Zahlen · Farben · Chancen","rgba(80,10,10,.7)"],
+            ["blackjack","🃏","Blackjack","21 gegen den Dealer","rgba(10,30,70,.7)"],
+            ["slots",    "🎰","Slots","Walzen · Joker · Jackpot","rgba(40,10,70,.7)"],
+            ["horses",   "🏇","Pferderennen","Setze auf dein Pferd","rgba(50,35,5,.7)"],
+          ].map(([viewName, icon, label, sub, bg]) => (
+            <div key={viewName} onClick={() => setView(viewName)}
+              style={{ background:bg, border:"1.5px solid rgba(201,168,76,.3)", borderRadius:14, padding:"22px 16px 16px", cursor:"pointer", display:"flex", flexDirection:"column", gap:6, backdropFilter:"blur(4px)", transition:"all .2s", boxShadow:"0 4px 20px rgba(0,0,0,.4)" }}
+              onMouseEnter={el => { el.currentTarget.style.borderColor="#c9a84c"; el.currentTarget.style.transform="translateY(-5px)"; el.currentTarget.style.boxShadow="0 12px 30px rgba(0,0,0,.5)"; }}
+              onMouseLeave={el => { el.currentTarget.style.borderColor="rgba(201,168,76,.3)"; el.currentTarget.style.transform="none"; el.currentTarget.style.boxShadow="0 4px 20px rgba(0,0,0,.4)"; }}>
+              <div style={{ fontSize:32 }}>{icon}</div>
+              <div style={{ fontSize:17, fontWeight:"bold", color:"#f5d16a" }}>{label}</div>
+              <div style={{ fontSize:11, color:"#a09070" }}>{sub}</div>
+              <div style={{ fontSize:10, color:"#c9a84c", letterSpacing:2, marginTop:4 }}>SPIELEN →</div>
+            </div>
+          ))}
+        </div>
+        <div style={{ display:"flex", gap:8, alignItems:"center", background:"rgba(0,0,0,.35)", padding:"8px 14px", borderRadius:12, border:"1px solid rgba(201,168,76,.2)" }}>
+          <span style={{ fontSize:10, color:"#a09070", letterSpacing:1 }}>SLOT THEME:</span>
+          {Object.entries(SLOT_THEMES).map(([key, st]) => (
+            <button key={key} onClick={() => ownedSl.includes(key) && setSlTheme(key)}
+              style={{ padding:"3px 10px", border:`1.5px solid ${slTheme===key?"#c9a84c":"rgba(201,168,76,.35)"}`, background:slTheme===key?"#c9a84c":"transparent", color:slTheme===key?"#0a0a0a":ownedSl.includes(key)?"#f5d16a":"#a09070", borderRadius:11, cursor:ownedSl.includes(key)?"pointer":"not-allowed", fontSize:10, fontFamily:"Georgia,serif" }}>
+              {st.name}{!ownedSl.includes(key) && " 🔒"}
+            </button>
+          ))}
+        </div>
+        <div style={{ display:"grid", gridTemplateColumns:"repeat(4,1fr)", gap:10, width:"100%", maxWidth:520 }}>
+          {[["Siege",stats.wins],["Niederlagen",stats.losses],["Bester Gewinn",fmtN(stats.best)],["Gesetzt",fmtN(stats.total)]].map(([label, val]) => (
+            <div key={label} style={{ background:"rgba(0,0,0,.45)", border:"1px solid rgba(201,168,76,.2)", borderRadius:10, padding:"9px 12px", backdropFilter:"blur(4px)" }}>
+              <div style={{ fontSize:9, color:"#a09070", letterSpacing:1 }}>{label.toUpperCase()}</div>
+              <div style={{ fontSize:15, fontWeight:"bold", color:"#f5d16a" }}>{val}</div>
+            </div>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ════════════════════════════════════════════════════════════════════════════
+// ROULETTE
+// ════════════════════════════════════════════════════════════════════════════
+function RouletteView({ T, coins, setCoins, addStats, showToast, showBigWin }) {
+  const [bet, setBet]     = useState(50);
+  const [bets, setBets]   = useState({});
+  const [spinning, setSpin] = useState(false);
+  const [history, setHistory] = useState([]);
+  const canvasRef = useRef(null);
+  const rafRef    = useRef(null);
+  const WheelState = useRef({
+    wAngle:0, bAngle:0, bRadius:168, spinning:false,
+    startTime:0, initW:0, initB:0, finalW:0, finalB:0,
+    _winNum:null, betsSnap:{}, totalSnap:0, winNum:null,
+  });
+  const total = Object.values(bets).reduce((acc, val) => acc + val, 0);
+
+  const drawWheel = useCallback(() => {
+    const cv = canvasRef.current;
+    if (!cv) return;
+    const ctx = cv.getContext("2d");
+    const { wAngle, bAngle, bRadius, winNum, spinning: isSpin } = WheelState.current;
+    const CX = 300, CY = 300, RAD = 228;
+    ctx.clearRect(0, 0, 600, 600);
+
+    // Wood ring
+    const wg = ctx.createRadialGradient(CX, CY, RAD+2, CX, CY, RAD+34);
+    wg.addColorStop(0, "#b8860b"); wg.addColorStop(.5, "#8b6914"); wg.addColorStop(1, "#3a1800");
+    ctx.beginPath(); ctx.arc(CX, CY, RAD+34, 0, Math.PI*2); ctx.fillStyle = wg; ctx.fill();
+    ctx.beginPath(); ctx.arc(CX, CY, RAD+28, 0, Math.PI*2); ctx.strokeStyle = "#ffd700"; ctx.lineWidth = 2.5; ctx.stroke();
+
+    // Track
+    const tg = ctx.createRadialGradient(CX, CY, RAD+2, CX, CY, RAD+13);
+    tg.addColorStop(0, "#1a1a1a"); tg.addColorStop(1, "#080808");
+    ctx.beginPath(); ctx.arc(CX, CY, RAD+12, 0, Math.PI*2); ctx.fillStyle = tg; ctx.fill();
+
+    // Spinning wheel segments
+    ctx.save(); ctx.translate(CX, CY); ctx.rotate(wAngle * Math.PI/180); ctx.translate(-CX, -CY);
+    const SEG = 360 / 37;
+    WHEEL_ORDER.forEach((num, idx) => {
+      const sa = (idx*SEG - 90 - SEG/2) * Math.PI/180;
+      const ea = sa + SEG * Math.PI/180;
+      const sg = ctx.createRadialGradient(CX, CY, 0, CX, CY, RAD);
+      sg.addColorStop(0, num===0?"#22a022":RED_SET.has(num)?"#cc1111":"#1c1c1c");
+      sg.addColorStop(1, num===0?"#155015":RED_SET.has(num)?"#8b0000":"#080808");
+      ctx.beginPath(); ctx.moveTo(CX, CY); ctx.arc(CX, CY, RAD, sa, ea); ctx.closePath();
+      ctx.fillStyle = sg; ctx.fill();
+      ctx.strokeStyle = "#ffd70050"; ctx.lineWidth = 0.6; ctx.stroke();
+      const ta = (idx*SEG - 90) * Math.PI/180;
+      ctx.save(); ctx.translate(CX + Math.cos(ta)*RAD*0.8, CY + Math.sin(ta)*RAD*0.8); ctx.rotate(ta + Math.PI/2);
+      ctx.fillStyle = "#fff"; ctx.font = "bold 11px Arial"; ctx.textAlign = "center"; ctx.textBaseline = "middle";
+      ctx.shadowColor = "rgba(0,0,0,1)"; ctx.shadowBlur = 4; ctx.fillText(num, 0, 0); ctx.shadowBlur = 0;
+      ctx.restore();
+    });
+
+    // Hub
+    const hg = ctx.createRadialGradient(CX-12, CY-12, 4, CX, CY, 62);
+    hg.addColorStop(0, "#ffe566"); hg.addColorStop(.4, "#f5d16a"); hg.addColorStop(.8, "#c9a84c"); hg.addColorStop(1, "#78350f");
+    ctx.beginPath(); ctx.arc(CX, CY, 62, 0, Math.PI*2); ctx.fillStyle = hg; ctx.fill();
+    ctx.beginPath(); ctx.arc(CX, CY, 62, 0, Math.PI*2); ctx.strokeStyle = "#ffd700"; ctx.lineWidth = 2.5; ctx.stroke();
+    for (let sp = 0; sp < 8; sp++) {
+      const ang = sp/8 * Math.PI*2;
+      ctx.beginPath(); ctx.moveTo(CX + Math.cos(ang)*60, CY + Math.sin(ang)*60);
+      ctx.lineTo(CX + Math.cos(ang)*26, CY + Math.sin(ang)*26);
+      ctx.strokeStyle = "#78350f"; ctx.lineWidth = 3; ctx.stroke();
+    }
+    const cg = ctx.createRadialGradient(CX-6, CY-6, 2, CX, CY, 20);
+    cg.addColorStop(0, "#fff9c4"); cg.addColorStop(.4, "#ffd700"); cg.addColorStop(1, "#78350f");
+    ctx.beginPath(); ctx.arc(CX, CY, 20, 0, Math.PI*2); ctx.fillStyle = cg; ctx.fill();
+    ctx.restore();
+
+    // Deflectors
+    for (let df = 0; df < 16; df++) {
+      const ang = df/16 * Math.PI*2 - Math.PI/2;
+      ctx.save(); ctx.translate(CX + Math.cos(ang)*(RAD+5), CY + Math.sin(ang)*(RAD+5)); ctx.rotate(ang);
+      const dg = ctx.createRadialGradient(-1, -1, 0.5, 0, 0, 5);
+      dg.addColorStop(0, "#fff9c4"); dg.addColorStop(1, "#b8860b");
+      ctx.beginPath(); ctx.moveTo(0,-5); ctx.lineTo(5,0); ctx.lineTo(0,5); ctx.lineTo(-5,0); ctx.closePath();
+      ctx.fillStyle = dg; ctx.fill(); ctx.restore();
+    }
+
+    // Ball
+    const bx = CX + Math.cos((bAngle-90) * Math.PI/180) * bRadius;
+    const by = CY + Math.sin((bAngle-90) * Math.PI/180) * bRadius;
+    ctx.beginPath(); ctx.arc(bx+2, by+3, 9, 0, Math.PI*2); ctx.fillStyle = "rgba(0,0,0,.4)"; ctx.fill();
+    const bg = ctx.createRadialGradient(bx-3, by-3, 1, bx, by, 9);
+    bg.addColorStop(0, "#fff"); bg.addColorStop(.35, "#f0f0f0"); bg.addColorStop(.8, "#bbb"); bg.addColorStop(1, "#888");
+    ctx.beginPath(); ctx.arc(bx, by, 9, 0, Math.PI*2); ctx.fillStyle = bg; ctx.fill();
+    ctx.beginPath(); ctx.arc(bx-2.5, by-2.5, 3.5, 0, Math.PI*2); ctx.fillStyle = "rgba(255,255,255,.9)"; ctx.fill();
+
+    // Pointer
+    const pg = ctx.createLinearGradient(CX-12, 12, CX+12, 34);
+    pg.addColorStop(0, "#ffe566"); pg.addColorStop(1, "#c9a84c");
+    ctx.beginPath(); ctx.moveTo(CX,12); ctx.lineTo(CX-12,34); ctx.lineTo(CX+12,34); ctx.closePath();
+    ctx.fillStyle = pg; ctx.fill(); ctx.strokeStyle = "#78350f"; ctx.lineWidth = 1.5; ctx.stroke();
+
+    // Win number on hub
+    if (!isSpin && winNum !== null) {
+      ctx.beginPath(); ctx.arc(CX, CY, 58, 0, Math.PI*2);
+      ctx.fillStyle = winNum===0?"#1a8b1a":RED_SET.has(winNum)?"#aa0000":"#111";
+      ctx.fill(); ctx.strokeStyle = "#ffd700"; ctx.lineWidth = 2.5; ctx.stroke();
+      ctx.fillStyle = "#fff"; ctx.font = "bold 28px Georgia"; ctx.textAlign = "center"; ctx.textBaseline = "middle";
+      ctx.shadowColor = "rgba(0,0,0,.8)"; ctx.shadowBlur = 6; ctx.fillText(winNum, CX, CY); ctx.shadowBlur = 0;
+    }
+  }, []);
+
+  const easeOutSine  = pct => Math.sin(pct * Math.PI / 2);
+  const easeOutQuint = pct => 1 - Math.pow(1 - pct, 5);
+
+  const animate = useCallback(timestamp => {
+    const ws = WheelState.current;
+    if (!ws.spinning) { drawWheel(); return; }
+    const pct = Math.min((timestamp - ws.startTime) / 12000, 1);
+    ws.wAngle = ws.initW + (ws.finalW - ws.initW) * easeOutSine(pct);
+    const bp = pct < 0.15 ? (pct/0.15)**2 * 0.55 : 0.55 + easeOutQuint((pct-0.15)/0.85) * 0.45;
+    ws.bAngle = ws.initB + (ws.finalB - ws.initB) * bp;
+    const rp = Math.max(0, (pct - 0.70) / 0.30);
+    ws.bRadius = pct < 0.70 ? 168 : 168 - (168-140)*easeOutQuint(rp) + Math.sin(rp*Math.PI*4)*(1-rp)**2*3;
+    drawWheel();
+    if (pct < 1) {
+      rafRef.current = requestAnimationFrame(animate);
+    } else {
+      ws.spinning = false; ws.winNum = ws._winNum;
+      drawWheel();
+      finishSpin(ws._winNum, ws.betsSnap, ws.totalSnap);
+    }
+  }, [drawWheel]);
+
+  useEffect(() => { drawWheel(); }, [drawWheel]);
+  useEffect(() => () => { if (rafRef.current) cancelAnimationFrame(rafRef.current); }, []);
+
+  const finishSpin = (winNum, betsSnap, totalSnap) => {
+    const isRed   = RED_SET.has(winNum);
+    const isBlack = winNum !== 0 && !isRed;
+    let wins = 0;
+    Object.entries(betsSnap).forEach(([key, amt]) => {
+      const parsed = parseInt(key);
+      if (!isNaN(parsed) && parsed === winNum)              wins += amt * 36;
+      else if (key==="red"   && isRed)                      wins += amt * 2;
+      else if (key==="black" && isBlack)                    wins += amt * 2;
+      else if (key==="even"  && winNum!==0&&winNum%2===0)   wins += amt * 2;
+      else if (key==="odd"   && winNum%2===1)               wins += amt * 2;
+      else if (key==="low"   && winNum>=1&&winNum<=18)      wins += amt * 2;
+      else if (key==="high"  && winNum>=19&&winNum<=36)     wins += amt * 2;
+      else if (key==="1st"   && winNum>=1&&winNum<=12)      wins += amt * 3;
+      else if (key==="2nd"   && winNum>=13&&winNum<=24)     wins += amt * 3;
+      else if (key==="3rd"   && winNum>=25&&winNum<=36)     wins += amt * 3;
+    });
+    const profit = wins - totalSnap;
+    if (wins > 0) setCoins(prev => prev + wins);
+    addStats(profit > 0, profit > 0 ? profit : totalSnap);
+    if (wins > 0) {
+      if (betsSnap[String(winNum)]) showBigWin(profit, "🎯 DIREKTTREFFER!");
+      else showToast("+" + fmtN(profit) + " Coins", "win");
+    } else {
+      showToast("-" + fmtN(totalSnap) + " Coins", "lose");
+    }
+    setHistory(prev => [{ num:winNum, red:RED_SET.has(winNum), zero:winNum===0 }, ...prev].slice(0, 16));
+    setBets({});
+    setSpin(false);
+  };
+
+  const spin = () => {
+    if (WheelState.current.spinning || !total) return;
+    if (total > coins) { showToast("Nicht genug Coins", "warn"); return; }
+    const betsSnap = { ...bets }, totalSnap = total;
+    setSpin(true);
+    setCoins(prev => prev - totalSnap);
+    const winNum  = WHEEL_ORDER[Math.floor(Math.random() * 37)];
+    const winIdx  = WHEEL_ORDER.indexOf(winNum);
+    const SEG = 360 / 37;
+    const ws = WheelState.current;
+    ws.spinning = true; ws._winNum = winNum; ws.betsSnap = betsSnap; ws.totalSnap = totalSnap;
+    ws.startTime = performance.now(); ws.initW = ws.wAngle; ws.initB = ws.bAngle; ws.bRadius = 168;
+    ws.finalW = ws.initW + 360 * 5;
+    const winWorld = ((ws.finalW % 360) + 360) % 360 + winIdx * SEG;
+    let diff = winWorld - ((ws.initB % 360 + 360) % 360);
+    while (diff > 0) diff -= 360;
+    ws.finalB = ws.initB + diff - 360 * 7;
+    if (rafRef.current) cancelAnimationFrame(rafRef.current);
+    rafRef.current = requestAnimationFrame(animate);
+  };
+
+  const placeBet = key => {
+    if (spinning) return;
+    if (bet > coins - total) { showToast("Nicht genug Coins", "warn"); return; }
+    setBets(prev => ({ ...prev, [key]: (prev[key] || 0) + bet }));
+  };
+  const removeBet = (key, ev) => {
+    ev?.preventDefault();
+    if (spinning) return;
+    setBets(prev => { const next = { ...prev }; delete next[key]; return next; });
+  };
+  const numColor = num => num===0?"#1a8b1a":RED_SET.has(num)?"linear-gradient(135deg,#8b0000,#5a0000)":"linear-gradient(135deg,#181818,#080808)";
+
+  const Chip = ({ betKey }) => bets[betKey] ? (
+    <div onClick={ev => { ev.stopPropagation(); removeBet(betKey, ev); }}
+      style={{ position:"absolute", top:-5, right:-5, width:18, height:18, background:"radial-gradient(circle,#ffd700,#b8860b)", border:"1.5px solid #8b6914", borderRadius:"50%", fontSize:9, fontWeight:"bold", color:"#000", display:"flex", alignItems:"center", justifyContent:"center", zIndex:2, cursor:"pointer" }}>
+      {bets[betKey] >= 1000 ? fmtBtn(bets[betKey]) : bets[betKey]}
+    </div>
+  ) : null;
+
+  const OB = ({ betKey, label, sub, color }) => (
+    <div onClick={() => placeBet(betKey)} onContextMenu={ev => removeBet(betKey, ev)}
+      style={{ background:color, border:`1px solid ${T.border}25`, borderRadius:5, padding:"5px 3px", cursor:"pointer", textAlign:"center", color:"#fff", position:"relative", userSelect:"none" }}
+      onMouseEnter={ev => ev.currentTarget.style.filter="brightness(1.4)"}
+      onMouseLeave={ev => ev.currentTarget.style.filter="none"}>
+      <div style={{ fontSize:11, fontWeight:"bold" }}>{label}</div>
+      <div style={{ fontSize:9, color:T.accent }}>{sub}</div>
+      <Chip betKey={betKey} />
+    </div>
+  );
+
+  return (
+    <div style={{ display:"flex", flex:1, overflow:"hidden" }}>
+      <div style={{ width:"52%", display:"flex", flexDirection:"column", alignItems:"center", justifyContent:"center", padding:8, gap:8, flexShrink:0 }}>
+        <canvas ref={canvasRef} width={600} height={600} style={{ borderRadius:"50%", boxShadow:`0 0 60px ${T.border}40`, width:"100%", maxWidth:500, height:"auto" }} />
+        {history.length > 0 && (
+          <div style={{ display:"flex", gap:3, flexWrap:"wrap", justifyContent:"center", maxWidth:500 }}>
+            {history.map((item, idx) => (
+              <div key={idx} style={{ width:24, height:24, borderRadius:"50%", background:item.zero?"#1a6b1a":item.red?"#8b0000":"#1a1a1a", border:`1.5px solid ${T.border}60`, display:"flex", alignItems:"center", justifyContent:"center", fontSize:10, fontWeight:"bold", color:"#fff" }}>
+                {item.num}
+              </div>
+            ))}
+          </div>
+        )}
+        <button onClick={spin} disabled={spinning || !total}
+          style={{ width:"100%", maxWidth:500, padding:"11px", background:spinning||!total?"#333":T.btn, color:spinning||!total?"#666":T.btnT, border:"none", borderRadius:8, cursor:spinning||!total?"not-allowed":"pointer", fontSize:15, fontWeight:"bold", letterSpacing:3, fontFamily:"Georgia,serif" }}>
+          {spinning ? "● DREHT..." : "SPIN"}
+        </button>
+      </div>
+
+      <div style={{ flex:1, display:"flex", flexDirection:"column", padding:"8px 10px 8px 4px", gap:5, overflow:"hidden" }}>
+        <BetControl T={T} bet={bet} setBet={setBet} coins={coins} amounts={ROULETTE_BETS} />
+        <div style={{ display:"flex", alignItems:"center", justifyContent:"space-between", fontSize:11, color:T.muted }}>
+          <span>Gesamt: <span style={{ color:T.accent, fontWeight:"bold" }}>{fmtN(total)}</span></span>
+          <button onClick={() => { if (!spinning) setBets({}); }} style={{ padding:"2px 9px", border:`1px solid ${T.border}35`, background:"transparent", color:T.accent, borderRadius:9, cursor:"pointer", fontSize:10, fontFamily:"Georgia,serif" }}>CLEAR</button>
+        </div>
+        <div style={{ flex:1, background:`linear-gradient(135deg,${T.felt},${T.feltD})`, border:`2px solid ${T.border}40`, borderRadius:10, padding:7, display:"flex", flexDirection:"column", gap:3, overflow:"auto" }}>
+          <div style={{ display:"grid", gridTemplateColumns:"repeat(6,1fr)", gap:3 }}>
+            <OB betKey="red"   label="ROT"      sub="2×" color="linear-gradient(135deg,#8b0000,#5a0000)" />
+            <OB betKey="black" label="SCHWARZ"  sub="2×" color="linear-gradient(135deg,#1a1a1a,#060606)" />
+            <OB betKey="even"  label="GERADE"   sub="2×" color="linear-gradient(135deg,#1a2a5a,#0d1a3d)" />
+            <OB betKey="odd"   label="UNGERADE" sub="2×" color="linear-gradient(135deg,#1a2a5a,#0d1a3d)" />
+            <OB betKey="low"   label="1–18"     sub="2×" color="linear-gradient(135deg,#2a1a5a,#1a0d3d)" />
+            <OB betKey="high"  label="19–36"    sub="2×" color="linear-gradient(135deg,#2a1a5a,#1a0d3d)" />
+          </div>
+          <div style={{ display:"grid", gridTemplateColumns:"repeat(3,1fr)", gap:3 }}>
+            <OB betKey="1st" label="1st 12" sub="3×" color="linear-gradient(135deg,#0d3d1a,#062212)" />
+            <OB betKey="2nd" label="2nd 12" sub="3×" color="linear-gradient(135deg,#0d3d1a,#062212)" />
+            <OB betKey="3rd" label="3rd 12" sub="3×" color="linear-gradient(135deg,#0d3d1a,#062212)" />
+          </div>
+          <div style={{ display:"flex", gap:2, flex:1 }}>
+            <div onClick={() => placeBet("0")} onContextMenu={ev => removeBet("0", ev)}
+              style={{ background:"linear-gradient(180deg,#1a8b1a,#0d5a0d)", borderRadius:3, cursor:"pointer", width:26, display:"flex", alignItems:"center", justifyContent:"center", color:"#fff", fontWeight:"bold", fontSize:10, position:"relative", flexShrink:0 }}>
+              0<Chip betKey="0" />
+            </div>
+            <div style={{ display:"grid", gridTemplateColumns:"repeat(12,1fr)", gap:2, flex:1 }}>
+              {Array.from({ length:36 }, (_, idx) => idx+1).map(num => (
+                <div key={num} onClick={() => placeBet(String(num))} onContextMenu={ev => removeBet(String(num), ev)}
+                  style={{ background:numColor(num), borderRadius:3, cursor:"pointer", display:"flex", alignItems:"center", justifyContent:"center", color:"#fff", fontWeight:"bold", fontSize:9, position:"relative", minHeight:26 }}
+                  onMouseEnter={ev => ev.currentTarget.style.filter="brightness(1.5)"}
+                  onMouseLeave={ev => ev.currentTarget.style.filter="none"}>
+                  {num}<Chip betKey={String(num)} />
+                </div>
+              ))}
+            </div>
+          </div>
+          <div style={{ fontSize:9, color:T.muted, textAlign:"center", opacity:.35 }}>Rechtsklick = Wette entfernen</div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ════════════════════════════════════════════════════════════════════════════
+// BLACKJACK
+// ════════════════════════════════════════════════════════════════════════════
+function BJCard({ card, hidden }) {
+  const [vis, setVis] = useState(false);
+  const mounted = useRef(false);
+  useEffect(() => {
+    if (mounted.current) return;
+    mounted.current = true;
+    const timer = setTimeout(() => setVis(true), 50);
+    return () => clearTimeout(timer);
+  }, []);
+
+  const base = {
+    width:110, height:155, borderRadius:10, flexShrink:0,
+    opacity: vis ? 1 : 0,
+    transform: vis ? "translateY(0) scale(1)" : "translateY(-24px) scale(0.82)",
+    transition: "opacity 0.2s ease, transform 0.25s cubic-bezier(0.2,0.9,0.4,1)",
+    boxShadow: "0 5px 18px rgba(0,0,0,0.55)", position:"relative",
+  };
+
+  if (hidden) return (
+    <div style={{ ...base, background:"linear-gradient(135deg,#1a3a8a,#0d1f5a)", border:"3px solid #4060cc", display:"flex", alignItems:"center", justifyContent:"center", fontSize:36, color:"#4060cc70" }}>♠</div>
+  );
+
+  const red = card.suit === "♥" || card.suit === "♦";
+  return (
+    <div style={{ ...base, background:"linear-gradient(145deg,#ffffff,#f0f0f0)", border:"3px solid #ccc", display:"flex", flexDirection:"column", padding:7, color:red?"#cc2222":"#111" }}>
+      <div style={{ fontSize:17, fontWeight:"bold", lineHeight:1 }}>{card.rank}</div>
+      <div style={{ fontSize:19, lineHeight:1 }}>{card.suit}</div>
+      <div style={{ position:"absolute", top:"50%", left:"50%", transform:"translate(-50%,-50%)", fontSize:40, lineHeight:1, opacity:.15 }}>{card.suit}</div>
+      <div style={{ position:"absolute", bottom:6, right:6, transform:"rotate(180deg)", fontSize:17, fontWeight:"bold", lineHeight:1 }}>{card.rank}{card.suit}</div>
+    </div>
+  );
+}
+
+function BlackjackView({ T, coins, setCoins, addStats, showToast }) {
+  const [bet, setBet]           = useState(50);
+  const [phase, setPhase]       = useState("idle");
+  const [playerCards, setPlayerCards] = useState([]);
+  const [dealerCards, setDealerCards] = useState([]);
+  const [showDealer, setShowDealer]   = useState(false);
+  const [curBet, setCurBet]     = useState(0);
+  const [result, setResult]     = useState(null);
+
+  const deckRef      = useRef([]);
+  const playerRef    = useRef([]);
+  const dealerRef    = useRef([]);
+  const curBetRef    = useRef(0);
+  const phaseRef     = useRef("idle");
+
+  const setPC = useCallback(cards => { playerRef.current = cards; setPlayerCards(cards); }, []);
+  const setDC = useCallback(cards => { dealerRef.current = cards; setDealerCards(cards); }, []);
+  const setPh = useCallback(ph    => { phaseRef.current  = ph;    setPhase(ph);          }, []);
+  const setCB = useCallback(amt   => { curBetRef.current = amt;   setCurBet(amt);        }, []);
+
+  const resolveRound = useCallback((ph, dh, cb) => {
+    const pv = handValue(ph), dv = handValue(dh);
+    const bjP = ph.length === 2 && pv === 21;
+    const bjD = dh.length === 2 && dv === 21;
+    let txt, profit, cls;
+    if      (bjP && bjD) { setCoins(prev => prev + cb);      profit = 0;    cls = "push"; txt = "Push — beide Blackjack"; }
+    else if (bjP)        { const won = Math.floor(cb*2.5); setCoins(prev => prev + won); profit = won - cb; cls = "win"; txt = "BLACKJACK! 3:2 🎉"; }
+    else if (pv > 21)    {                                    profit = -cb;  cls = "lose"; txt = "BUST — Verloren"; }
+    else if (dv > 21)    { setCoins(prev => prev + cb * 2);  profit = cb;   cls = "win";  txt = "Dealer BUST — Gewonnen!"; }
+    else if (pv > dv)    { setCoins(prev => prev + cb * 2);  profit = cb;   cls = "win";  txt = "Gewonnen!"; }
+    else if (pv < dv)    {                                    profit = -cb;  cls = "lose"; txt = "Verloren"; }
+    else                 { setCoins(prev => prev + cb);       profit = 0;    cls = "push"; txt = "Push"; }
+    setResult({ txt, profit, cls });
+    addStats(profit > 0, Math.abs(profit) || cb);
+    if (profit > 0) showToast("+" + fmtN(profit) + " Coins", "win");
+    if (profit < 0) showToast("-" + fmtN(-profit) + " Coins", "lose");
+    setPh("done");
+  }, [setCoins, addStats, showToast, setPh]);
+
+  const dealerTurn = useCallback((ph, dh, cb) => {
+    const dval = handValue(dh);
+    const soft17 = dval === 17 && dh.some(card => card.rank === "A");
+    if (dval < 17 || soft17) {
+      const drawn = deckRef.current.pop();
+      const next  = [...dh, drawn];
+      setDC(next);
+      setTimeout(() => dealerTurn(ph, next, cb), 520);
+    } else {
+      resolveRound(ph, dh, cb);
+    }
+  }, [setDC, resolveRound]);
+
+  const deal = () => {
+    if (bet > coins) { showToast("Nicht genug Coins", "warn"); return; }
+    deckRef.current = newDeck(6);
+    const c1 = deckRef.current.pop(), d1 = deckRef.current.pop();
+    const c2 = deckRef.current.pop(), d2 = deckRef.current.pop();
+    setPC([c1]); setDC([d1]); setCB(bet);
+    setCoins(prev => prev - bet);
+    setShowDealer(false); setResult(null); setPh("dealing");
+    setTimeout(() => {
+      setPC([c1, c2]);
+      setTimeout(() => {
+        setDC([d1, d2]);
+        setTimeout(() => {
+          const ph = [c1, c2], dh = [d1, d2];
+          if (handValue(ph) === 21 || handValue(dh) === 21) { setShowDealer(true); resolveRound(ph, dh, bet); }
+          else setPh("player");
+        }, 300);
+      }, 300);
+    }, 200);
+  };
+
+  const hit = () => {
+    if (phaseRef.current !== "player") return;
+    const drawn = deckRef.current.pop();
+    const next  = [...playerRef.current, drawn];
+    setPC(next);
+    const val = handValue(next);
+    if (val > 21) { setShowDealer(true); resolveRound(next, dealerRef.current, curBetRef.current); }
+    else if (val === 21) doStand(next);
+  };
+
+  const doStand = useCallback((ph) => {
+    const cards = ph || playerRef.current;
+    setPh("dealer"); setShowDealer(true);
+    setTimeout(() => dealerTurn(cards, dealerRef.current, curBetRef.current), 400);
+  }, [setPh, dealerTurn]);
+
+  const doDouble = () => {
+    if (phaseRef.current !== "player" || playerRef.current.length !== 2 || curBetRef.current > coins) return;
+    const newBet = curBetRef.current * 2;
+    setCoins(prev => prev - curBetRef.current);
+    setCB(newBet);
+    const drawn = deckRef.current.pop();
+    const next  = [...playerRef.current, drawn];
+    setPC(next);
+    setTimeout(() => {
+      if (handValue(next) > 21) { setShowDealer(true); resolveRound(next, dealerRef.current, newBet); }
+      else doStand(next);
+    }, 300);
+  };
+
+  const newRound = () => { setPh("idle"); setPC([]); setDC([]); setShowDealer(false); setResult(null); setCB(0); };
+
+  const rStyle = {
+    win:  { bg:"rgba(10,61,10,.6)",  bdr:"#4caf50", col:"#aaffaa" },
+    lose: { bg:"rgba(61,10,10,.6)",  bdr:"#f44",    col:"#ffaaaa" },
+    push: { bg:"rgba(61,58,10,.6)",  bdr:"#ffc107", col:"#ffe082" },
+  };
+
+  const ActionBtn = ({ label, onClick, bg = "#1a2a6a", disabled = false }) => (
+    <button onClick={onClick} disabled={disabled}
+      style={{ padding:"11px", background:disabled?"#333":bg, color:disabled?"#666":"#fff", border:"none", borderRadius:8, cursor:disabled?"not-allowed":"pointer", fontSize:13, fontWeight:"bold", letterSpacing:2, fontFamily:"Georgia,serif" }}
+      onMouseEnter={ev => { if (!disabled) ev.currentTarget.style.filter="brightness(1.25)"; }}
+      onMouseLeave={ev => { ev.currentTarget.style.filter="none"; }}>
+      {label}
+    </button>
+  );
+
+  const pScore = playerCards.length > 0 ? handValue(playerCards) : null;
+  const dScore = dealerCards.length  > 0 ? (showDealer ? handValue(dealerCards) : cardValue(dealerCards[0]) + "?") : null;
+
+  return (
+    <div style={{ display:"flex", flex:1, overflow:"hidden" }}>
+      <div style={{ width:"62%", display:"flex", flexDirection:"column", padding:10, gap:8 }}>
+        <div style={{ flex:1, background:`radial-gradient(ellipse at 50% 40%,${T.felt},${T.feltD})`, border:`2px solid ${T.border}35`, borderRadius:12, padding:16, display:"flex", flexDirection:"column", justifyContent:"space-between", position:"relative", overflow:"hidden" }}>
+          <div style={{ position:"absolute", top:8, left:"50%", transform:"translateX(-50%)", fontSize:9, color:`${T.accent}18`, letterSpacing:3, whiteSpace:"nowrap" }}>BLACKJACK PAYS 3 TO 2 · DEALER HITS SOFT 17</div>
+          <div>
+            <div style={{ display:"flex", justifyContent:"space-between", marginBottom:10 }}>
+              <span style={{ fontSize:11, color:`${T.accent}60`, letterSpacing:2 }}>DEALER</span>
+              <span style={{ fontSize:22, fontWeight:"bold", color:T.accent }}>{dScore ?? "—"}</span>
+            </div>
+            <div style={{ display:"flex", gap:8, minHeight:175, alignItems:"center", flexWrap:"wrap" }}>
+              {dealerCards.length === 0 && <span style={{ color:`${T.accent}20`, fontSize:13 }}>WARTE AUF KARTEN...</span>}
+              {dealerCards.map((card, idx) => <BJCard key={`d-${idx}-${card.rank}-${card.suit}`} card={card} hidden={!showDealer && idx === 1} />)}
+            </div>
+          </div>
+          {result && (
+            <div style={{ textAlign:"center", padding:"10px 16px", borderRadius:10, fontSize:17, fontWeight:"bold", background:rStyle[result.cls].bg, border:`2px solid ${rStyle[result.cls].bdr}`, color:rStyle[result.cls].col }}>
+              {result.txt}{result.profit !== 0 ? ` (${result.profit > 0 ? "+" : ""}${fmtN(result.profit)} Coins)` : ""}
+            </div>
+          )}
+          <div>
+            <div style={{ display:"flex", justifyContent:"space-between", marginBottom:10 }}>
+              <span style={{ fontSize:11, color:`${T.accent}60`, letterSpacing:2 }}>DU{curBet > 0 ? ` · ₵ ${fmtN(curBet)}` : ""}</span>
+              <span style={{ fontSize:22, fontWeight:"bold", color:pScore > 21 ? "#f44" : T.accent }}>{pScore ?? "—"}</span>
+            </div>
+            <div style={{ display:"flex", gap:8, minHeight:175, alignItems:"center", flexWrap:"wrap" }}>
+              {playerCards.map((card, idx) => <BJCard key={`p-${idx}-${card.rank}-${card.suit}`} card={card} />)}
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div style={{ flex:1, display:"flex", flexDirection:"column", padding:"10px 10px 10px 0", gap:8 }}>
+        <BetControl T={T} bet={bet} setBet={setBet} coins={coins} amounts={SLOT_BETS} />
+        {phase === "idle"    && <ActionBtn label="DEAL"        onClick={deal}           bg={T.btn} disabled={bet > coins} />}
+        {phase === "idle"    && (
+          <div style={{ flex:1, display:"flex", alignItems:"center", justifyContent:"center", padding:"4px 0" }}>
+            <div style={{ width:"100%", flex:1, borderRadius:14, background:`linear-gradient(145deg,${T.bg},#0a0a18)`, border:`3px solid ${T.border}`, display:"flex", flexDirection:"column", alignItems:"center", justifyContent:"center", gap:8, boxShadow:`0 0 30px ${T.border}40, inset 0 0 30px rgba(0,0,0,.6)`, position:"relative", overflow:"hidden", minHeight:180 }}>
+              {/* corner marks */}
+              <div style={{ position:"absolute", top:10, left:14, fontSize:22, fontWeight:"bold", color:T.border, lineHeight:1, opacity:.8 }}>🃏</div>
+              <div style={{ position:"absolute", bottom:10, right:14, fontSize:22, fontWeight:"bold", color:T.border, lineHeight:1, transform:"rotate(180deg)", opacity:.8 }}>🃏</div>
+              {/* shimmer bar */}
+              <div style={{ position:"absolute", top:0, left:"-80%", width:"40%", height:"100%", background:`linear-gradient(105deg,transparent,${T.border}18,transparent)`, transform:"skewX(-15deg)", pointerEvents:"none" }}/>
+              {/* center emoji */}
+              <div style={{ fontSize:72, lineHeight:1, filter:`drop-shadow(0 0 14px ${T.border})` }}>🃏</div>
+              <div style={{ fontSize:14, color:T.border, letterSpacing:4, fontFamily:"Georgia,serif", fontWeight:"bold", textShadow:`0 0 12px ${T.border}` }}>JOKER</div>
+            </div>
+          </div>
+        )}
+        {phase === "dealing" && <div style={{ textAlign:"center", color:T.accent, fontSize:14, letterSpacing:2, padding:12 }}>KARTEN WERDEN AUSGETEILT...</div>}
+        {phase === "player"  && (
+          <div style={{ display:"grid", gridTemplateColumns:"repeat(3,1fr)", gap:8 }}>
+            <ActionBtn label="HIT"    onClick={hit}           bg="#1a3a8a" />
+            <ActionBtn label="STAND"  onClick={() => doStand()} bg="#4a2000" />
+            <ActionBtn label="DOUBLE" onClick={doDouble}      bg="#2a1a6a" disabled={playerCards.length !== 2 || curBet > coins} />
+          </div>
+        )}
+        {phase === "dealer"  && <div style={{ textAlign:"center", color:T.accent, fontSize:14, letterSpacing:2, padding:12 }}>DEALER ZIEHT...</div>}
+        {phase === "done"    && <ActionBtn label="NEUE RUNDE" onClick={newRound}        bg={T.btn} />}
+        <div style={{ background:"rgba(0,0,0,.4)", border:`1.5px solid ${T.border}25`, borderRadius:8, padding:12, marginTop:"auto" }}>
+          <div style={{ fontSize:10, color:T.muted, letterSpacing:2, marginBottom:8 }}>VEGAS BASIC STRATEGY</div>
+          {[["Blackjack","→ 3:2 Bonus"],["Dein 11 vs 2–10","→ DOUBLE"],["16 vs Dealer 7+","→ HIT"],["12–16 vs Dealer 6–","→ STAND"]].map(([key, val]) => (
+            <div key={key} style={{ display:"flex", justifyContent:"space-between", fontSize:10, padding:"3px 0", borderBottom:`1px solid ${T.border}12` }}>
+              <span style={{ color:T.muted }}>{key}</span>
+              <span style={{ color:T.accent, fontWeight:"bold" }}>{val}</span>
+            </div>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ════════════════════════════════════════════════════════════════════════════
+// SLOTS
+// ════════════════════════════════════════════════════════════════════════════
+function SlotsView({ T, slTheme, coins, setCoins, addStats, showToast, showBigWin }) {
+  const ST       = SLOT_THEMES[slTheme];
+  const isMoney  = slTheme === "money";
+  const nReels   = isMoney ? 3 : NUM_REELS;
+  const paylines = isMoney ? PAYLINES3 : PAYLINES;
+
+  const [phase,      setPhase]     = useState("idle");
+  const [bet,        setBet]       = useState(50);
+  const [triggerSpin,setTrigger]   = useState(0);
+  const [status,     setStatus]    = useState("BEREIT");
+  const [resultMsg,  setResultMsg] = useState(null);
+  const [winCells,   setWinCells]  = useState([]);
+  const [flash,      setFlash]     = useState(false);
+
+  const gridRef   = useRef([]);
+  const doneCount = useRef(0);
+  const phaseRef  = useRef("idle");
+  const betRef    = useRef(50);
+
+  const setPhaseB = val => { phaseRef.current = val; setPhase(val); };
+
+  const onReelDone = useCallback(() => {
+    doneCount.current += 1;
+    if (doneCount.current === nReels) doEvaluate();
+  }, [nReels]); // eslint-disable-line
+
+  const doEvaluate = () => {
+    const grid = gridRef.current;
+    const betAmt  = betRef.current;
+    const wildIdx = ST.wildIdx;
+    const COLORS  = ["#ffd700","#00eeff","#ff44aa","#44ff88","#ff8800","#cc44ff","#ff4444","#ffffff","#aaffaa"];
+    let totalWin = 0;
+    const cells = [];
+    const hits  = [];
+
+    paylines.forEach((line, lineIdx) => {
+      const lineSyms = line.map((row, reel) => {
+        const val = grid[reel]?.[row];
+        return (val === undefined || val === null) ? -1 : val;
+      });
+      const firstSym = lineSyms.find(sym => sym !== wildIdx && sym >= 0);
+      if (firstSym === undefined) return;
+      let count = 0;
+      for (let reel = 0; reel < nReels; reel++) {
+        if (lineSyms[reel] === firstSym || lineSyms[reel] === wildIdx) count++;
+        else break;
+      }
+      if (count < 3) return;
+      const baseMult = BASE_MULTS[firstSym] ?? 0;
+      if (baseMult === 0) return;
+      const countFactor = count === 3 ? 1 : count === 4 ? 1.5 : 2;
+      const finalMult   = baseMult * countFactor * 0.5;
+      const lineWin     = roundUp10(betAmt * finalMult);
+      totalWin += lineWin;
+      hits.push({ sym: ST.syms[firstSym] ?? "?", count, win: lineWin });
+      const col = COLORS[lineIdx % COLORS.length];
+      for (let reel = 0; reel < count; reel++) cells.push({ reel, row: line[reel], color: col });
+    });
+
+    const profit = totalWin - betAmt;
+
+    if (totalWin > 0) {
+      setCoins(prev => prev + totalWin);
+      addStats(true, profit);
+      setFlash(true);
+      setWinCells(cells);
+      setStatus(hits.map(hit => `${hit.sym}×${hit.count} +${fmtN(hit.win)}`).join("  "));
+      setResultMsg({ txt: "+" + fmtN(profit) + " Coins", color: "#aaffaa", big: true });
+      setPhaseB("result");
+      setTimeout(() => {
+        setFlash(false); setWinCells([]); setPhaseB("idle");
+        if (totalWin >= 5000) showBigWin(profit, "💥 JACKPOT!");
+        else showToast("+" + fmtN(profit), "win");
+      }, 700);
+    } else {
+      addStats(false, betAmt);
+      setStatus("KEIN GEWINN");
+      setResultMsg({ txt: "-" + fmtN(betAmt) + " Coins", color: "#ffaaaa", big: false });
+      showToast("-" + fmtN(betAmt) + " Coins", "lose");
+      setPhaseB("idle");
+    }
+  };
+
+  const doSpin = () => {
+    if (phaseRef.current !== "idle") return;
+    if (bet > coins) { showToast("Nicht genug Coins", "warn"); return; }
+    betRef.current = bet;
+    setCoins(prev => prev - bet);
+    gridRef.current = generateGrid(nReels, ST.rows, ST.wildIdx);
+    doneCount.current = 0;
+    setWinCells([]); setFlash(false); setResultMsg(null); setStatus("SPINNING...");
+    setPhaseB("spinning");
+    setTrigger(prev => prev + 1);
+  };
+
+  const canSpin = phase === "idle" && bet <= coins;
+
+  return (
+    <div style={{ display:"flex", flex:1, overflow:"hidden" }}>
+      <div style={{ width:"55%", display:"flex", flexDirection:"column", padding:8, gap:6, flexShrink:0 }}>
+        <div style={{ flex:1, background:ST.cab, border:`2px solid ${ST.cabB}`, borderRadius:12, padding:10, display:"flex", flexDirection:"column", gap:8, boxShadow:`0 0 40px ${ST.cabB}30` }}>
+          <div style={{ textAlign:"center", padding:"6px", borderRadius:6, background:`linear-gradient(90deg,${ST.cabB}70,${ST.cabB},${ST.cabB}70)`, color:"#000", fontWeight:"bold", fontSize:13, letterSpacing:3 }}>⚡ {ST.label} ⚡</div>
+          <div style={{ display:"flex", justifyContent:"space-around" }}>
+            {Array.from({ length:12 }).map((_, idx) => (
+              <div key={idx} style={{ width:8, height:8, borderRadius:"50%", background:idx%2===0?ST.cabB:"#f44", boxShadow:`0 0 ${phase==="spinning"?10:4}px ${idx%2===0?ST.cabB:"#f44"}`, transition:"box-shadow .3s" }} />
+            ))}
+          </div>
+          <div style={{ flex:1, display:"grid", gridTemplateColumns:`repeat(${nReels},1fr)`, gap:4, background:"#000", borderRadius:8, padding:4, border:`2px solid ${ST.cabB}35`, position:"relative", minHeight:0 }}>
+            {flash && <div style={{ position:"absolute", inset:0, border:`3px solid ${ST.cabB}`, borderRadius:6, pointerEvents:"none", zIndex:10 }} />}
+            {Array.from({ length:nReels }).map((_, ri) => (
+              <SlotReel key={ri} colData={gridRef.current[ri] ?? null} syms={ST.syms} delay={ri*220} visRows={ST.rows} highlights={winCells.filter(cellItem => cellItem.reel === ri)} onDone={onReelDone} triggerSpin={triggerSpin} />
+            ))}
+          </div>
+          <div style={{ display:"flex", justifyContent:"space-around" }}>
+            {Array.from({ length:12 }).map((_, idx) => (
+              <div key={idx} style={{ width:8, height:8, borderRadius:"50%", background:idx%2===0?"#f44":ST.cabB, boxShadow:`0 0 ${phase==="spinning"?10:4}px ${idx%2===0?"#f44":ST.cabB}`, transition:"box-shadow .3s" }} />
+            ))}
+          </div>
+          {/* Slot machine console */}
+          <div style={{ background:`linear-gradient(180deg,${ST.cabB}22,${ST.cabB}08)`, border:`2px solid ${ST.cabB}50`, borderRadius:"0 0 10px 10px", padding:"10px 14px 12px", display:"flex", alignItems:"center", justifyContent:"space-between", gap:8, flexShrink:0 }}>
+            {/* Left red button */}
+            <div style={{ display:"flex", flexDirection:"column", alignItems:"center", gap:4 }}>
+              <div style={{ width:32, height:32, borderRadius:"50%", background:"radial-gradient(circle at 35% 30%,#ff6666,#cc0000,#880000)", boxShadow:"0 4px 10px rgba(0,0,0,.5), inset 0 -3px 6px rgba(0,0,0,.4), 0 0 12px #ff000040", border:"2px solid #660000", cursor:"pointer" }}
+                onMouseEnter={ev=>ev.currentTarget.style.filter="brightness(1.3)"} onMouseLeave={ev=>ev.currentTarget.style.filter="none"}/>
+              <div style={{ width:28, height:8, background:`linear-gradient(180deg,${ST.cabB}80,${ST.cabB}30)`, borderRadius:4, border:`1px solid ${ST.cabB}50` }}/>
+              <div style={{ fontSize:8, color:ST.cabB, letterSpacing:1, opacity:.7 }}>HOLD</div>
+            </div>
+
+            {/* Center: status display + lever */}
+            <div style={{ flex:1, display:"flex", alignItems:"center", gap:12 }}>
+              {/* Status display */}
+              <div style={{ flex:1, background:"#000", border:`1.5px solid ${ST.cabB}40`, borderRadius:6, padding:"6px 10px", minHeight:52, display:"flex", flexDirection:"column", alignItems:"center", justifyContent:"center", gap:2 }}>
+                <div style={{ fontSize:11, fontWeight:"bold", letterSpacing:2, color:phase==="spinning"?ST.cabB:resultMsg?.color||ST.cabB }}>{status}</div>
+                {resultMsg && (
+                  <div style={{ fontSize:resultMsg.big?24:12, fontWeight:"bold", color:resultMsg.color, textShadow:resultMsg.big?`0 0 16px ${resultMsg.color}`:"none", transition:"font-size .15s" }}>
+                    {resultMsg.txt}
+                  </div>
+                )}
+              </div>
+
+              {/* Lever */}
+              <div style={{ display:"flex", flexDirection:"column", alignItems:"center", gap:0, flexShrink:0 }}>
+                {/* Red knob */}
+                <div style={{ width:22, height:22, borderRadius:"50%", background:"radial-gradient(circle at 35% 30%,#ff8888,#dd0000,#880000)", boxShadow:"0 3px 8px rgba(0,0,0,.5),0 0 10px #ff000050", border:"2px solid #660000", cursor:"pointer", zIndex:2 }}
+                  onClick={canSpin ? doSpin : undefined}
+                  onMouseEnter={ev=>{if(canSpin)ev.currentTarget.style.filter="brightness(1.3)";}} onMouseLeave={ev=>ev.currentTarget.style.filter="none"}/>
+                {/* Lever shaft */}
+                <div style={{ width:6, height:44, background:`linear-gradient(90deg,${ST.cabB}aa,${ST.cabB},${ST.cabB}aa)`, borderRadius:3, boxShadow:`0 0 6px ${ST.cabB}60`, marginTop:-4 }}/>
+                {/* Base */}
+                <div style={{ width:24, height:10, background:`linear-gradient(180deg,${ST.cabB}cc,${ST.cabB}55)`, borderRadius:"0 0 8px 8px", border:`1px solid ${ST.cabB}`, boxShadow:`0 0 8px ${ST.cabB}40` }}/>
+              </div>
+            </div>
+
+            {/* Right red button */}
+            <div style={{ display:"flex", flexDirection:"column", alignItems:"center", gap:4 }}>
+              <div style={{ width:32, height:32, borderRadius:"50%", background:"radial-gradient(circle at 35% 30%,#ff6666,#cc0000,#880000)", boxShadow:"0 4px 10px rgba(0,0,0,.5), inset 0 -3px 6px rgba(0,0,0,.4), 0 0 12px #ff000040", border:"2px solid #660000", cursor:"pointer" }}
+                onMouseEnter={ev=>ev.currentTarget.style.filter="brightness(1.3)"} onMouseLeave={ev=>ev.currentTarget.style.filter="none"}/>
+              <div style={{ width:28, height:8, background:`linear-gradient(180deg,${ST.cabB}80,${ST.cabB}30)`, borderRadius:4, border:`1px solid ${ST.cabB}50` }}/>
+              <div style={{ fontSize:8, color:ST.cabB, letterSpacing:1, opacity:.7 }}>BET</div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div style={{ flex:1, display:"flex", flexDirection:"column", padding:"8px 10px 8px 0", gap:8, overflowY:"auto" }}>
+        <BetControl T={T} bet={bet} setBet={setBet} coins={coins} amounts={SLOT_BETS} />
+        <button onClick={doSpin} disabled={!canSpin}
+          style={{ padding:"12px", background:canSpin?T.btn:"#333", color:canSpin?T.btnT:"#666", border:"none", borderRadius:8, cursor:canSpin?"pointer":"not-allowed", fontSize:17, fontWeight:"bold", letterSpacing:3, fontFamily:"Georgia,serif" }}>
+          {phase==="spinning" ? "SPINNING..." : phase==="result" ? "✨ GEWONNEN!" : "SPIN"}
+        </button>
+        <div style={{ background:"rgba(0,0,0,.35)", border:`1.5px solid ${T.border}25`, borderRadius:8, padding:10, overflowY:"auto", flex:1 }}>
+          <div style={{ fontSize:10, color:T.muted, letterSpacing:2, marginBottom:6 }}>AUSZAHLUNGEN BEI {fmtN(bet)} EINSATZ · {paylines.length} PAYLINES</div>
+          <div style={{ display:"flex", flexDirection:"column", gap:2 }}>
+            {ST.syms.slice().reverse().map((_, ri) => {
+              const si = ST.syms.length - 1 - ri;
+              if (si === ST.wildIdx) return null;
+              const m3 = roundUp10(bet * BASE_MULTS[si] * 1   * 0.5);
+              const m4 = roundUp10(bet * BASE_MULTS[si] * 1.5 * 0.5);
+              const m5 = roundUp10(bet * BASE_MULTS[si] * 2   * 0.5);
+              return (
+                <div key={si} style={{ display:"grid", gridTemplateColumns:"28px 1fr 1fr 1fr", gap:4, alignItems:"center", padding:"3px 4px", background:"rgba(0,0,0,.3)", borderRadius:4, border:`1px solid ${T.border}10` }}>
+                  <span style={{ fontSize:16 }}>{ST.syms[si]}</span>
+                  <span style={{ fontSize:10, color:T.accent, textAlign:"center" }}>{fmtN(m3)}</span>
+                  <span style={{ fontSize:10, color:T.accent, textAlign:"center" }}>{fmtN(m4)}</span>
+                  <span style={{ fontSize:10, color:T.accent, textAlign:"center" }}>{fmtN(m5)}</span>
+                </div>
+              );
+            })}
+          </div>
+          <div style={{ display:"grid", gridTemplateColumns:"28px 1fr 1fr 1fr", gap:4, marginTop:4 }}>
+            <span /><span style={{ fontSize:9, color:T.muted, textAlign:"center" }}>3er</span><span style={{ fontSize:9, color:T.muted, textAlign:"center" }}>4er</span><span style={{ fontSize:9, color:T.muted, textAlign:"center" }}>5er</span>
+          </div>
+          <div style={{ fontSize:9, color:T.muted, marginTop:6, textAlign:"center", opacity:.7 }}>💣 Joker ersetzt alles · 5% Bombe · max. 1 pro Spin</div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function SlotReel({ colData, syms, delay, visRows, highlights, onDone, triggerSpin }) {
+  const containerRef = useRef(null);
+  const STRIP = 42, MID = 21;
+  const noBomb = syms.length - 1;
+
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+    el.innerHTML = "";
+    for (let row = 0; row < visRows; row++) {
+      const div = document.createElement("div");
+      div.style.cssText = `height:${SYM_H}px;display:flex;align-items:center;justify-content:center;font-size:${Math.floor(SYM_H*.52)}px;line-height:1;user-select:none;`;
+      div.textContent = syms[Math.floor(Math.random() * noBomb)];
+      el.appendChild(div);
+    }
+    el.style.transition = "none";
+    el.style.transform  = "translateY(0)";
+  }, []); // eslint-disable-line
+
+  useEffect(() => {
+    if (triggerSpin === 0) return;
+    const el = containerRef.current;
+    if (!el) return;
+    const cd = colData || [
+      Math.floor(Math.random() * noBomb),
+      Math.floor(Math.random() * noBomb),
+      Math.floor(Math.random() * noBomb),
+    ];
+    const strip = Array.from({ length: STRIP }, (_, idx) => {
+      if (idx === MID-1) return cd[0] < 0 ? Math.floor(Math.random()*noBomb) : cd[0];
+      if (idx === MID)   return cd[1] < 0 ? Math.floor(Math.random()*noBomb) : cd[1];
+      if (idx === MID+1) return cd[2] < 0 ? Math.floor(Math.random()*noBomb) : cd[2];
+      return Math.floor(Math.random() * noBomb);
+    });
+    el.innerHTML = "";
+    strip.forEach(symIdx => {
+      const div = document.createElement("div");
+      div.style.cssText = `height:${SYM_H}px;display:flex;align-items:center;justify-content:center;font-size:${Math.floor(SYM_H*.52)}px;line-height:1;user-select:none;`;
+      div.textContent = syms[symIdx] ?? "?";
+      el.appendChild(div);
+    });
+    const targetY = -(MID-1) * SYM_H;
+    el.style.transition = "none";
+    el.style.transform  = "translateY(0)";
+    void el.offsetHeight;
+    const dur = 1500 + delay * 0.4;
+    const timer = setTimeout(() => {
+      el.style.transition = `transform ${dur}ms cubic-bezier(0.05,0.01,0.02,1.0)`;
+      el.style.transform  = `translateY(${targetY}px)`;
+      setTimeout(onDone, dur + 80);
+    }, delay + 20);
+    return () => clearTimeout(timer);
+  }, [triggerSpin]); // eslint-disable-line
+
+  return (
+    <div style={{ position:"relative", overflow:"hidden", borderRadius:6, background:"linear-gradient(to bottom,#0a0a0a,#111,#0a0a0a)", height:SYM_H*visRows, boxShadow:"inset 0 0 20px rgba(0,0,0,.8)" }}>
+      <div style={{ position:"absolute", top:0, left:0, right:0, height:"22%", background:"linear-gradient(to bottom,rgba(0,0,0,.92),transparent)", zIndex:2, pointerEvents:"none" }} />
+      <div style={{ position:"absolute", bottom:0, left:0, right:0, height:"22%", background:"linear-gradient(to top,rgba(0,0,0,.92),transparent)", zIndex:2, pointerEvents:"none" }} />
+      <div style={{ position:"absolute", top:SYM_H,    left:0, right:0, height:1, background:"rgba(201,168,76,.2)", zIndex:3 }} />
+      <div style={{ position:"absolute", bottom:SYM_H, left:0, right:0, height:1, background:"rgba(201,168,76,.2)", zIndex:3 }} />
+      {highlights.map((hl, hlIdx) => (
+        <div key={hlIdx} style={{ position:"absolute", left:0, right:0, top:hl.row*SYM_H, height:SYM_H, background:`${hl.color}20`, border:`2.5px solid ${hl.color}`, borderRadius:4, zIndex:5, pointerEvents:"none", boxShadow:`inset 0 0 10px ${hl.color}50,0 0 8px ${hl.color}70` }} />
+      ))}
+      <div ref={containerRef} style={{ position:"absolute", top:0, left:0, width:"100%", willChange:"transform" }} />
+    </div>
+  );
+}
+
+// ════════════════════════════════════════════════════════════════════════════
+// HORSES
+// ════════════════════════════════════════════════════════════════════════════
+function HorsesView({ T, coins, setCoins, addStats, showToast, showBigWin }) {
+  const [bet,       setBet]     = useState(50);
+  const [picked,    setPicked]  = useState(null);
+  const [phase,     setPhase]   = useState("betting");
+  const [positions, setPos]     = useState(Array(6).fill(0));
+  const [winner,    setWinner]  = useState(null);
+  const [winAmt,    setWinAmt]  = useState(0);
+  const [odds,      setOdds]    = useState(() => generateOdds(6));
+  const rafRef  = useRef(null);
+  const posRef  = useRef(Array(6).fill(0));
+  const FINISH  = 420;
+
+  const startRace = () => {
+    if (picked === null) { showToast("Wähle zuerst ein Pferd", "warn"); return; }
+    if (bet > coins)     { showToast("Nicht genug Coins", "warn"); return; }
+    setCoins(prev => prev - bet);
+    setPhase("racing");
+    posRef.current = Array(6).fill(0);
+    const winnerIdx  = pickWinner(odds);
+    const baseSpeed  = HORSE_NAMES.map(() => 1.2 + Math.random() * 1.2);
+    let done = false;
+    const frame = () => {
+      if (done) return;
+      const newPos = posRef.current.map((pos, horseIdx) => {
+        let spd = baseSpeed[horseIdx];
+        if (horseIdx === winnerIdx && pos > FINISH * 0.5) spd *= 1.35;
+        if (horseIdx !== winnerIdx && posRef.current[winnerIdx] > FINISH * 0.8) spd *= 0.88;
+        return Math.min(pos + spd * (14/1000) * 60, FINISH);
+      });
+      posRef.current = [...newPos];
+      setPos([...newPos]);
+      const finishedIdx = newPos.findIndex(pos => pos >= FINISH);
+      if (finishedIdx >= 0) {
+        done = true;
+        setWinner(finishedIdx);
+        setPhase("done");
+        if (finishedIdx === picked) {
+          const payout = Math.floor(bet * (odds[finishedIdx] + 1));
+          setCoins(prev => prev + payout);
+          addStats(true, payout - bet);
+          setWinAmt(payout);
+          showBigWin(payout - bet, "🏆 WINNER!");
+        } else {
+          addStats(false, bet);
+          showToast(`-${fmtN(bet)} Coins`, "lose");
+        }
+        return;
+      }
+      rafRef.current = requestAnimationFrame(frame);
+    };
+    rafRef.current = requestAnimationFrame(frame);
+  };
+
+  const reset = () => {
+    if (rafRef.current) cancelAnimationFrame(rafRef.current);
+    setPhase("betting"); setWinner(null); setPicked(null); setWinAmt(0);
+    setPos(Array(6).fill(0)); posRef.current = Array(6).fill(0);
+    setOdds(generateOdds(6));
+  };
+
+  useEffect(() => () => { if (rafRef.current) cancelAnimationFrame(rafRef.current); }, []);
+
+  return (
+    <div style={{ flex:1, display:"flex", flexDirection:"column", padding:14, gap:12, overflow:"hidden" }}>
+      <div style={{ fontSize:18, fontWeight:"bold", color:T.accent, letterSpacing:4 }}>🏇 PFERDERENNEN</div>
+      <div style={{ background:"linear-gradient(180deg,#6b7c3a,#5a6b2e,#4a5a22)", border:`2px solid ${T.border}50`, borderRadius:12, position:"relative", overflow:"hidden", flexShrink:0 }}>
+        <div style={{ position:"absolute", left:30+FINISH, top:0, bottom:0, width:4, background:"repeating-linear-gradient(180deg,#fff 0 8px,#000 8px 16px)", zIndex:4 }} />
+        <div style={{ position:"absolute", left:26+FINISH, top:3, fontSize:9, color:"#fff", fontWeight:"bold", background:"rgba(0,0,0,.7)", padding:"2px 4px", borderRadius:3, zIndex:5 }}>ZIEL</div>
+        {winner !== null && winner === picked && (
+          <div style={{ position:"absolute", left:30+FINISH+14, top:"50%", transform:"translateY(-50%)", zIndex:6 }}>
+            <div style={{ fontSize:24, fontWeight:900, color:"#ffd700", textShadow:"0 0 20px #ffd700", fontFamily:"Georgia,serif", whiteSpace:"nowrap" }}>+{fmtN(winAmt - bet)}</div>
+            <div style={{ fontSize:12, color:"#ffd700", letterSpacing:2 }}>COINS</div>
+          </div>
+        )}
+        {HORSE_NAMES.map((_, horseIdx) => (
+          <div key={horseIdx} style={{ height:46, display:"flex", alignItems:"center", borderBottom:"1px solid rgba(255,255,255,.1)", position:"relative" }}>
+            <div style={{ position:"absolute", inset:0, background:horseIdx%2===0?"rgba(0,0,0,.08)":"transparent" }} />
+            <div style={{ width:30, textAlign:"center", fontSize:10, fontWeight:"bold", color:"rgba(255,255,255,.6)", flexShrink:0, zIndex:2 }}>{horseIdx+1}</div>
+            <div style={{ position:"absolute", left:30+positions[horseIdx], top:"50%", transform:"translateY(-50%)", display:"flex", alignItems:"center", zIndex:3 }}>
+              <div style={{ width:6, height:32, background:HORSE_COLORS[horseIdx], borderRadius:"3px 0 0 3px", flexShrink:0 }} />
+              <div style={{ fontSize:26, lineHeight:1 }}>🐎</div>
+            </div>
+            {winner === horseIdx && <div style={{ position:"absolute", left:30+FINISH+6, top:"50%", transform:"translateY(-50%)", fontSize:20, zIndex:6 }}>🏁</div>}
+          </div>
+        ))}
+      </div>
+
+      <div style={{ display:"grid", gridTemplateColumns:"repeat(6,1fr)", gap:8 }}>
+        {HORSE_NAMES.map((horseName, horseIdx) => (
+          <div key={horseIdx} onClick={() => phase === "betting" && setPicked(horseIdx)}
+            style={{ background:picked===horseIdx?HORSE_COLORS[horseIdx]+"35":"rgba(0,0,0,.35)", border:`2px solid ${picked===horseIdx?HORSE_COLORS[horseIdx]:T.border+"30"}`, borderRadius:10, padding:"8px 5px", cursor:phase==="betting"?"pointer":"default", textAlign:"center", transition:"all .2s" }}
+            onMouseEnter={ev => { if (phase==="betting") ev.currentTarget.style.transform="translateY(-2px)"; }}
+            onMouseLeave={ev => { ev.currentTarget.style.transform="none"; }}>
+            <div style={{ width:14, height:14, borderRadius:"50%", background:HORSE_COLORS[horseIdx], margin:"0 auto 4px", boxShadow:`0 0 8px ${HORSE_COLORS[horseIdx]}` }} />
+            <div style={{ fontSize:20 }}>🐎</div>
+            <div style={{ fontSize:9, fontWeight:"bold", color:T.accent, marginTop:3, lineHeight:1.2 }}>{horseName}</div>
+            <div style={{ fontSize:13, color:T.border, fontWeight:"bold", marginTop:3 }}>{odds[horseIdx]}/1</div>
+            <div style={{ fontSize:9, color:T.muted }}>× {odds[horseIdx]+1}</div>
+            {winner === horseIdx && <div style={{ fontSize:16, marginTop:2 }}>🏆</div>}
+          </div>
+        ))}
+      </div>
+
+      <div style={{ display:"flex", gap:12, alignItems:"center" }}>
+        <BetControl T={T} bet={bet} setBet={setBet} coins={coins} amounts={SLOT_BETS} />
+        {phase === "betting" && (
+          <button onClick={startRace} disabled={picked === null}
+            style={{ padding:"11px 22px", background:picked!==null?T.btn:"#333", color:picked!==null?T.btnT:"#666", border:"none", borderRadius:8, cursor:picked!==null?"pointer":"not-allowed", fontSize:14, fontWeight:"bold", letterSpacing:2, fontFamily:"Georgia,serif", flexShrink:0 }}>
+            🏇 START
+          </button>
+        )}
+        {phase === "racing" && <div style={{ fontSize:15, color:T.accent, fontWeight:"bold", letterSpacing:2 }}>🏇 RENNEN LÄUFT...</div>}
+        {phase === "done" && (
+          <>
+            <button onClick={reset}
+              style={{ padding:"11px 22px", background:T.btn, color:T.btnT, border:"none", borderRadius:8, cursor:"pointer", fontSize:14, fontWeight:"bold", letterSpacing:2, fontFamily:"Georgia,serif", flexShrink:0 }}>
+              NEUES RENNEN
+            </button>
+            {winner !== null && (
+              <div style={{ fontSize:13, fontWeight:"bold", color:winner===picked?"#aaffaa":"#ffaaaa" }}>
+                {winner === picked
+                  ? `🏆 ${HORSE_NAMES[winner]} (${odds[winner]}/1 → ×${odds[winner]+1})`
+                  : `${HORSE_NAMES[winner]} (${odds[winner]}/1) gewinnt. Verloren.`}
+              </div>
+            )}
+          </>
+        )}
+      </div>
+    </div>
+  );
+}
+
+// ════════════════════════════════════════════════════════════════════════════
+// SHOP
+// ════════════════════════════════════════════════════════════════════════════
+function ShopView({ T, coins, setCoins, theme, setTheme, owned, setOwned, ownedSl, setOwnedSl, slTheme, setSlTheme, showToast }) {
+  const buy = (key, price, type) => {
+    if (coins < price) { showToast("Nicht genug Coins", "warn"); return; }
+    setCoins(prev => prev - price);
+    if (type === "c") { setOwned(prev => [...prev, key]); setTheme(key); }
+    else              { setOwnedSl(prev => [...prev, key]); setSlTheme(key); }
+    showToast("Gekauft!", "win");
+  };
+
+  const Card = ({ itemKey, th, type, isOwned, active }) => (
+    <div style={{ background:"rgba(0,0,0,.4)", border:`2px solid ${active?T.border:isOwned?T.border+"55":T.border+"20"}`, borderRadius:12, padding:14, display:"flex", flexDirection:"column", gap:10 }}>
+      <div style={{ height:46, borderRadius:8,
+        background: type==="c" ? (THEMES[itemKey]?.bg||"#111") : (SLOT_THEMES[itemKey]?.cab||"#111"),
+        border: `2px solid ${type==="c"?(THEMES[itemKey]?.border||"#fff"):(SLOT_THEMES[itemKey]?.cabB||"#fff")}`,
+        display:"flex", alignItems:"center", justifyContent:"center", fontSize:12, fontWeight:"bold",
+        color: type==="c"?(THEMES[itemKey]?.accent||"#fff"):(SLOT_THEMES[itemKey]?.cabB||"#fff"), letterSpacing:2 }}>
+        {th.name.toUpperCase()}
+      </div>
+      <div style={{ display:"flex", justifyContent:"space-between", fontSize:12 }}>
+        <span style={{ color:T.muted }}>{isOwned ? "✓ Besitzt" : `₵ ${fmtN(th.price)}`}</span>
+        {active && <span style={{ color:T.accent, fontSize:10 }}>AKTIV</span>}
+      </div>
+      {!isOwned && (
+        <button onClick={() => buy(itemKey, th.price, type)} disabled={coins < th.price}
+          style={{ padding:"7px", background:coins>=th.price?T.btn:"#333", color:coins>=th.price?T.btnT:"#666", border:"none", borderRadius:6, cursor:coins>=th.price?"pointer":"not-allowed", fontWeight:"bold", fontSize:12, fontFamily:"Georgia,serif" }}>
+          KAUFEN
+        </button>
+      )}
+      {isOwned && !active && (
+        <button onClick={() => { if (type==="c") setTheme(itemKey); else setSlTheme(itemKey); }}
+          style={{ padding:"7px", background:T.btn, color:T.btnT, border:"none", borderRadius:6, cursor:"pointer", fontWeight:"bold", fontSize:12, fontFamily:"Georgia,serif" }}>
+          AKTIVIEREN
+        </button>
+      )}
+      {isOwned && active && <div style={{ padding:"7px", textAlign:"center", fontSize:11, color:T.accent, letterSpacing:2 }}>AKTIV ✓</div>}
+    </div>
+  );
+
+  return (
+    <div style={{ flex:1, padding:16, overflowY:"auto", display:"flex", flexDirection:"column", gap:14 }}>
+      <div style={{ fontSize:20, fontWeight:"bold", color:T.accent, letterSpacing:4 }}>SHOP</div>
+      <div style={{ fontSize:10, color:T.muted, letterSpacing:2 }}>CASINO THEMES</div>
+      <div style={{ display:"grid", gridTemplateColumns:"repeat(5,1fr)", gap:10 }}>
+        {Object.entries(THEMES).map(([key, th]) => <Card key={key} itemKey={key} th={th} type="c" isOwned={owned.includes(key)} active={theme===key} />)}
+      </div>
+      <div style={{ fontSize:10, color:T.muted, letterSpacing:2 }}>SLOT THEMES</div>
+      <div style={{ display:"grid", gridTemplateColumns:"repeat(3,1fr)", gap:10 }}>
+        {Object.entries(SLOT_THEMES).map(([key, th]) => <Card key={key} itemKey={key} th={th} type="s" isOwned={ownedSl.includes(key)} active={slTheme===key} />)}
+      </div>
+    </div>
+  );
+}
+
+</script>
+
+</body>
+</html>
